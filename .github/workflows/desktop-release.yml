@@ -1,0 +1,74 @@
+# 浑晶桌面客户端 — 构建 + 发布(公开发布仓库)
+#
+# 架构:源码在私有仓库 LaL-999/hunjing。本工作流只 sparse-checkout 它的 frontend/
+# 来编译,产物(.msi/.exe 安装包 + latest.json)发布到【本公开仓库】的草稿 Release。
+# 一行源码都不进本仓库,Actions 日志也不打印源码内容。
+#
+# 触发:推送 desktop-v* 标签到【本仓库】(如 git tag desktop-v0.1.0 && git push origin desktop-v0.1.0)
+#
+# 本仓库 Settings → Secrets and variables → Actions 需配置:
+#   Secrets:
+#     SOURCE_REPO_TOKEN                  —— 细粒度 PAT,对私有仓库 hunjing 仅 Contents: Read
+#     TAURI_SIGNING_PRIVATE_KEY          —— 更新器私钥内容(开自动更新后才需)
+#     TAURI_SIGNING_PRIVATE_KEY_PASSWORD —— 私钥口令(没设留空)
+#   Variables:
+#     PROD_API_BASE                      —— https://api.shuangdayeye.cn(壳化版后端基址)
+name: desktop-release
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch: {}
+
+jobs:
+  publish-tauri:
+    permissions:
+      contents: write          # 在本(公开)仓库创建 Release
+    runs-on: windows-latest     # 验证阶段只出 Windows;以后加 macos-latest 等
+    steps:
+      - name: Checkout 私有源码(仅 frontend,需 PAT)
+        uses: actions/checkout@v4
+        with:
+          repository: LaL-999/hunjing
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          sparse-checkout: frontend
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./frontend/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Warn if PROD_API_BASE unset
+        shell: bash
+        run: |
+          if [ -z "${{ vars.PROD_API_BASE }}" ]; then
+            echo "::warning::PROD_API_BASE 仓库变量未设置 —— 打出的桌面端将以相对 /api 请求,连不上远程后端。"
+          fi
+
+      - name: Build & release (tauri-action)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_API_BASE: ${{ vars.PROD_API_BASE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: frontend
+          tagName: ${{ github.ref_name }}
+          releaseName: "浑晶桌面客户端 ${{ github.ref_name }}"
+          releaseBody: "在下方 Assets 里下载 Windows 安装包(.msi / .exe setup)。"
+          releaseDraft: true
+          prerelease: false
